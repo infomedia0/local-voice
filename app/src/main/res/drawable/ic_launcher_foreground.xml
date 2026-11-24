@@ -1,0 +1,13 @@
+<!-- Mic with waveform; drawn inside the 66dp adaptive-icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,28 a8,8 0 0,1 8,8 v14 a8,8 0 0,1 -16,0 v-14 a8,8 0 0,1 8,-8 z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M40,48 a14,14 0 0,0 28,0" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M54,62 v10 M46,72 h16" />
+    <path android:strokeColor="#7FD8FF" android:strokeWidth="3.5" android:strokeLineCap="round"
+        android:pathData="M28,45 v10 M34,40 v20 M74,40 v20 M80,45 v10" />
+</vector>

@@ -1,0 +1,12 @@
+build/
+.gradle/
+local.properties
+.idea/
+*.bin
+*.litertlm
+.DS_Store
+.claude/
+.cxx/
+.kotlin/
+build.log
+*.apk

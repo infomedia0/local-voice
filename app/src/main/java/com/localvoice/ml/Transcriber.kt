@@ -37,7 +37,9 @@ class Transcriber(private val ctx: Context) {
 
     private val job = scope.launch {
         for (c in queue) {
-            try { process(c) } catch (t: Throwable) {
+            try { if (!Processing.isCancelled(c.clipId)) process(c) } catch (_: ProcessingCancelled) {
+                status("Cancelled by user", busy = false, step = "Processing cancelled")
+            } catch (t: Throwable) {
                 AppLog.e(ctx, TAG, "Chunk ${c.index} failed", t)
                 status(t.message ?: "error", busy = false, step = "Chunk ${c.index} failed")
             } finally {

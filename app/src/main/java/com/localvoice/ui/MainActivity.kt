@@ -13,6 +13,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -48,7 +49,7 @@ import kotlinx.coroutines.*
 import java.text.SimpleDateFormat
 import java.util.*
 
-private enum class Screen { HOME, DAYS, LOG, ABOUT }
+private enum class Screen { HOME, DAYS, LOG, ABOUT, MODEL_INFO }
 
 private data class PendingImport(val uri: Uri, val name: String, val durationMs: Long?, val sizeBytes: Long?)
 
@@ -134,7 +135,7 @@ class MainActivity : ComponentActivity() {
             topBar = {
                 TopAppBar(
                     title = { Column {
-                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Day summaries"; Screen.LOG -> "Log"; Screen.ABOUT -> "About" })
+                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Day summaries"; Screen.LOG -> "Log"; Screen.ABOUT -> "About"; Screen.MODEL_INFO -> "Models" })
                         Text("v${BuildConfig.VERSION_NAME} · on-device", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } },
@@ -156,6 +157,8 @@ class MainActivity : ComponentActivity() {
                                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                                 })
                                 HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Models") },
+                                    onClick = { menu = false; screen = Screen.MODEL_INFO })
                                 DropdownMenuItem(text = { Text(if (dark) "Light theme" else "Dark theme") },
                                     onClick = { menu = false; setDark(!dark) })
                                 HorizontalDivider()
@@ -173,6 +176,7 @@ class MainActivity : ComponentActivity() {
                 Screen.DAYS -> Days(pad, dao)
                 Screen.LOG -> LogScreen(pad)
                 Screen.ABOUT -> AboutScreen(pad, status)
+                Screen.MODEL_INFO -> ModelInfoScreen(pad)
             }
         }
         if (prog.visible) ProgressDialog(prog)
@@ -253,7 +257,6 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(enabled = whisperOk, onClick = { pickTest.launch(arrayOf("audio/*", "video/*")) }) {
                         Icon(painterResource(R.drawable.ic_audio_file), contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp)); Text("Import audio file") }
-                    if (prog.stages.isNotEmpty() && !prog.visible) TextButton(onClick = { Progress.show() }) { Text("Show progress") }
                 }
             }
             item { Text("Recordings", style = MaterialTheme.typography.titleMedium) }
@@ -290,7 +293,7 @@ class MainActivity : ComponentActivity() {
     private fun RecordCard(rec: Rec?, now: Long, whisperOk: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
         if (rec == null) {
             Button(onClick = onStart, enabled = whisperOk, modifier = Modifier.fillMaxWidth().height(56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = RecRed)) {
+                shape = RoundedCornerShape(16.dp), colors = recButtonColors()) {
                 Text(if (whisperOk) "●  Start recording" else "Import a Whisper model to record", fontWeight = FontWeight.SemiBold)
             }
             return
@@ -322,20 +325,51 @@ class MainActivity : ComponentActivity() {
                         PauseToggle(rec.clipId, rec.clipId in pausedSet)
                 }
                 if (rec.stage == RecStage.RECORDING)
-                    Button(onClick = onStop, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = RecRed)) {
-                        Text("■  Stop") }
+                    Button(onClick = onStop, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp),
+                        colors = recButtonColors()) {
+                        Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(3.dp)))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Stop recording", fontWeight = FontWeight.SemiBold)
+                    }
             }
         }
     }
 
-    /** Toggles Whisper/Gemma processing for one recording; audio recording itself keeps going. */
+    /**
+     * Stop/Resume processing for one recording (live audio keeps recording while paused).
+     * While paused, "Cancel processing" stops all work and deletes the recording (after confirmation).
+     */
     @Composable
     private fun PauseToggle(clipId: Long, paused: Boolean) {
-        if (paused) Button(onClick = { Processing.toggle(clipId) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
-            Text("▶  Resume processing") }
-        else OutlinedButton(onClick = { Processing.toggle(clipId) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
-            Text("⏸  Stop processing") }
+        var confirmCancel by remember { mutableStateOf(false) }
+        val pad = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (paused) {
+                Button(onClick = { Processing.toggle(clipId) }, contentPadding = pad) { Text("▶  Resume processing") }
+                OutlinedButton(onClick = { confirmCancel = true }, contentPadding = pad,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)) { Text("✕  Cancel processing") }
+            } else OutlinedButton(onClick = { Processing.toggle(clipId) }, contentPadding = pad) { Text("⏸  Stop processing") }
+        }
+        if (confirmCancel) AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("Cancel processing?") },
+            text = { Text("All processing stops and this recording is deleted — audio, transcript and summary. " +
+                "If it is still recording, recording stops too. This cannot be undone.") },
+            confirmButton = { Button(onClick = { confirmCancel = false; Processing.cancel(clipId) },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError)) { Text("Cancel & delete") } },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep it") } },
+        )
     }
+
+    /** Red record/stop buttons: always white text/icon, readable in light and dark themes. */
+    @Composable
+    private fun recButtonColors() = ButtonDefaults.buttonColors(
+        containerColor = RecRed, contentColor = Color.White,
+        disabledContainerColor = RecRed.copy(alpha = 0.35f), disabledContentColor = Color.White.copy(alpha = 0.8f),
+    )
 
     private enum class Ph { PENDING, ACTIVE, DONE, ERROR }
 
@@ -451,7 +485,8 @@ class MainActivity : ComponentActivity() {
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete recording?") },
             text = { Text("\"${ClipNames.nameOf(c)}\" — its audio file, transcript and summary are permanently deleted. This cannot be undone.") },
-            confirmButton = { Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), onClick = {
+            confirmButton = { Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError), onClick = {
                 confirmDelete = false
                 scope.launch(Dispatchers.IO) {
                     if (!c.path.startsWith("import:")) java.io.File(c.path).delete()
@@ -520,7 +555,7 @@ class MainActivity : ComponentActivity() {
                 } }
             }
             item {
-                Text("Models and recommended downloads are in the Models card on the Home screen.",
+                Text("Manage models in the Models card on the Home screen; recommended downloads for this phone are under ⋮ → Models.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item { Text("Changelog", style = MaterialTheme.typography.titleMedium) }

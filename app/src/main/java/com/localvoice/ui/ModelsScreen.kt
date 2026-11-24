@@ -40,8 +40,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-data class ModelInfo(val file: String, val size: String, val note: String, val tag: String = "", val url: String)
-
 enum class ModelKind(val title: String, val subtitle: String, val ext: String, @DrawableRes val icon: Int) {
     WHISPER("Speech to text", "whisper.cpp · transcribes your audio", ".bin", R.drawable.ic_stat_mic),
     GEMMA("Summaries", "Gemma 4 · LiteRT-LM · writes the summary", ".litertlm", R.drawable.ic_sparkle);
@@ -49,24 +47,7 @@ enum class ModelKind(val title: String, val subtitle: String, val ext: String, @
     fun file(c: Context): File = if (this == WHISPER) ModelStore.whisperFile(c) else ModelStore.gemmaFile(c)
     fun name(c: Context): String = if (this == WHISPER) ModelStore.whisperName(c) else ModelStore.gemmaName(c)
     fun has(c: Context) = file(c).length() > 0
-    val catalog get() = if (this == WHISPER) WHISPER_MODELS else GEMMA_MODELS
 }
-
-private const val WHISPER_REPO = "https://huggingface.co/ggerganov/whisper.cpp/blob/main/"
-private const val GEMMA_E2B = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/main/"
-private const val GEMMA_E4B = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/blob/main/"
-
-val WHISPER_MODELS = listOf(
-    ModelInfo("ggml-small.en-q8_0.bin", "252 MB", "Best balance of accuracy and speed for English on this phone.", "Recommended", WHISPER_REPO + "ggml-small.en-q8_0.bin"),
-    ModelInfo("ggml-base.en-q8_0.bin", "77 MB", "Roughly 2–3× faster than small, slightly less accurate. Good for all-day live use.", "Faster", WHISPER_REPO + "ggml-base.en-q8_0.bin"),
-    ModelInfo("ggml-tiny.en-q8_0.bin", "41 MB", "Fastest, noticeably less accurate. Handy to check the pipeline.", "Fastest", WHISPER_REPO + "ggml-tiny.en-q8_0.bin"),
-    ModelInfo("ggml-small-q8_0.bin", "252 MB", "Multilingual small (the app currently transcribes as English).", "Multilingual", WHISPER_REPO + "ggml-small-q8_0.bin"),
-    ModelInfo("ggml-large-v3-turbo-q5_0.bin", "547 MB", "Most accurate here, much slower. Best for imported files, not live.", "Accurate", WHISPER_REPO + "ggml-large-v3-turbo-q5_0.bin"),
-)
-val GEMMA_MODELS = listOf(
-    ModelInfo("gemma-4-E2B-it.litertlm", "2.5 GB", "Fast summaries (Google: ~3× prefill, ~2.4× decode vs E4B on GPU).", "Recommended", GEMMA_E2B + "gemma-4-E2B-it.litertlm"),
-    ModelInfo("gemma-4-E4B-it.litertlm", "3.5 GB", "Higher quality summaries, slower. Fits easily in 16 GB RAM.", "Quality", GEMMA_E4B + "gemma-4-E4B-it.litertlm"),
-)
 
 /** Model import state shared across screens; [revision] bumps after every successful import. */
 object ModelImports {
@@ -161,7 +142,7 @@ private fun statusOf(has: Boolean, loaded: Boolean, importing: Boolean, backend:
 }
 
 @Composable
-private fun IconBadge(kind: ModelKind, size: Int) =
+internal fun IconBadge(kind: ModelKind, size: Int) =
     Box(Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         Icon(painterResource(kind.icon), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.size((size * 0.55f).dp))
@@ -177,7 +158,6 @@ private fun ModelCard(kind: ModelKind, job: ModelImports.Job?, loaded: Boolean, 
         if (u != null) ModelImports.start(ctx, kind, u)
     }
     val importing = job != null && job.error == null
-    var showDownloads by rememberSaveable(kind.name) { mutableStateOf(!has) }
     run {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Header: icon badge, role, status chip
@@ -215,40 +195,11 @@ private fun ModelCard(kind: ModelKind, job: ModelImports.Job?, loaded: Boolean, 
                     TextButton(onClick = { ModelImports.dismissError(kind) }) { Text("OK") }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (has) FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing, modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)) { Text("Replace model") }
-                else Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing, modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)) { Text("Choose ${kind.ext} file", fontWeight = FontWeight.SemiBold) }
-                OutlinedButton(onClick = { showDownloads = !showDownloads }, shape = RoundedCornerShape(12.dp)) {
-                    Text(if (showDownloads) "Hide downloads" else "Downloads") }
-            }
-            if (showDownloads) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Recommended downloads", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                kind.catalog.forEach { m -> CatalogRow(m, inUse = has && current.equals(m.file, ignoreCase = true)) }
-            }
+            if (has) FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing, modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)) { Text("Replace model") }
+            else Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing, modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)) { Text("Choose ${kind.ext} file", fontWeight = FontWeight.SemiBold) }
         }
-    }
-}
-
-@Composable
-private fun CatalogRow(m: ModelInfo, inUse: Boolean) {
-    val ctx = LocalContext.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(if (inUse) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent)
-        .clickable { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) } }
-        .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(m.file, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (inUse) StatusChip("In use" to MaterialTheme.colorScheme.primary)
-                else if (m.tag.isNotEmpty()) StatusChip(m.tag to if (m.tag == "Recommended") Color(0xFF2E7D32) else MaterialTheme.colorScheme.secondary)
-            }
-            Text("${m.size} · ${m.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = "Open download page",
-            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp).size(20.dp))
     }
 }
 

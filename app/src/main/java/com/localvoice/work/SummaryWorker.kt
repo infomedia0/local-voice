@@ -17,12 +17,17 @@ class SummaryWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         GemmaSummarizer.session(applicationContext) { g ->
             for (clip in dao.unsummarized()) {
+              try {
                 val segs = dao.segments(clip.id)
                 val text = if (segs.isEmpty()) "" else segs.joinToString("\n") { "[${fmt.format(Date(it.absStartMs))}] ${it.text}" }
                 val s = if (text.isBlank()) "(no speech)" else g.summarize(text, SummaryPrompts.CLIP, ClipNames.nameOf(clip), pauseKey = clip.id)
                 dao.setSummary(clip.id, s)
                 if (text.isNotBlank()) dao.setStats(clip.id, (RunStats.parse(clip.stats) ?: RunStats())
                     .withGemma(g.lastRun, ModelStore.gemmaName(applicationContext), "done").toJson())
+              } catch (c: com.localvoice.status.ProcessingCancelled) {
+                Recordings.delete(applicationContext, clip.id, "processing cancelled")
+                com.localvoice.status.Processing.clear(clip.id)
+              }
             }
             if (inputData.getBoolean(KEY_DAY, false)) {
                 val cal = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }

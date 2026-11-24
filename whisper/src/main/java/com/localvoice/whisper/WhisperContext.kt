@@ -25,8 +25,8 @@ class WhisperContext private constructor(private var handle: Long) : AutoCloseab
     private external fun nativeInit(path: String): Long
 
     companion object {
-        /** 8s Gen 4 has 6 performance cores (1+3+2) and 2 efficiency cores; skip the slow ones. */
-        val DEFAULT_THREADS = minOf(6, Runtime.getRuntime().availableProcessors())
+        /** Max throttle: one thread per CPU core (8 on Snapdragon 8s Gen 4). */
+        val DEFAULT_THREADS = Runtime.getRuntime().availableProcessors()
         init { System.loadLibrary("whisper_jni") }
         fun create(modelPath: String): WhisperContext {
             val ctx = WhisperContext(0)

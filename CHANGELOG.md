@@ -1,7 +1,20 @@
 # Changelog
 
-Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`, code = major*100 + minor).
+Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`; from 1.3.1 code = major*10000 + minor*100 + patch).
 APKs are named `LocalVoice-v<version>-<buildType>.apk`.
+
+## 1.3.1
+- Status bar: model names removed (they are in the Models card and ⋮ → Models).
+- Thermal tracking reworked: Android's thermal status plus thermal headroom ("Load", where 100% = severe throttling),
+  battery temperature clearly labelled, and SoC temperature when the phone allows reading it. One heat level
+  (green cool, amber warm, orange throttling, red severe) drives the colours in both the full and one-line bar.
+- Start/Stop recording buttons: white text and icon on red (stop text was blue in dark mode); larger Stop button.
+- Max throttle: Whisper uses every CPU core; Gemma's CPU fallback uses every core (GPU stays the default for Gemma).
+- Models card: recommended downloads moved to ⋮ → "Models" (with this phone's chip,
+  cores, memory and storage, advice on which models fit, and GitHub/Hugging Face project links); status, current file and import stay in the card.
+- "Cancel processing" (shown after Stop processing): stops all work for that recording and deletes it, after confirmation.
+- Removed the "Show progress" button (the bottom task panel shows the same information).
+- The audio import task is now called "Device Media Upload".
 
 ## 1.3
 - Import audio file (renamed from "Test with audio file") with an audio icon; asks to confirm, showing the

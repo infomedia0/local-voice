@@ -15,9 +15,14 @@ object FileTranscriber {
     private const val LOAD = 0; private const val TRANSCRIBE = 1; private const val SUMMARIZE = 2
 
     fun run(ctx: Context, uri: Uri, name: String, summarize: Boolean) {
-        Progress.start("Progress: $name", "1. Loading Whisper model", "2. Transcribing audio (Whisper)", "3. Summarizing (Gemma)")
-        try { runInner(ctx, uri, name, summarize) } catch (t: Throwable) {
-            AppLog.e(ctx, "TestFile", "Test file $name failed", t)
+        Progress.start("Device Media Upload · $name", "1. Loading Whisper model", "2. Transcribing audio (Whisper)", "3. Summarizing (Gemma)")
+        try { runInner(ctx, uri, name, summarize) } catch (c: ProcessingCancelled) {
+            AppLog.i(ctx, "MediaUpload", "$name: processing cancelled by user")
+            runCatching { runBlocking { Recordings.delete(ctx, c.clipId, "processing cancelled") } }
+            Processing.clear(c.clipId)
+            Progress.clear()
+        } catch (t: Throwable) {
+            AppLog.e(ctx, "MediaUpload", "Media upload $name failed", t)
             Progress.ui.value.clipId?.let { id ->
                 runCatching { runBlocking {
                     val dao = AppDb.get(ctx).dao()
@@ -41,7 +46,7 @@ object FileTranscriber {
 
         Progress.running(LOAD, null, "Reading model file…")
         val tLoad = System.currentTimeMillis()
-        WhisperContext.create(ModelStore.whisperFile(ctx).path).also { AppStatus.whisperRef(+1) }.use { w ->
+        WhisperContext.create(ModelStore.whisperFile(ctx).path).also { AppStatus.whisperRef(+1) }.use { w -> try {
             stats = stats.copy(whisperLoadMs = System.currentTimeMillis() - tLoad)
             Progress.done(LOAD, "Loaded in ${(System.currentTimeMillis() - tLoad) / 1000.0}s")
             Progress.running(TRANSCRIBE, if (totalMs != null) 0f else null, "Decoding…")
@@ -63,12 +68,12 @@ object FileTranscriber {
             }
             AudioDecoder.decode(ctx, uri) { block -> chunker.push(block) }
             chunker.flush()
-            AppStatus.whisperRef(-1)
+            // (model ref released in finally below)
             stats = stats.copy(transcribeMs = System.currentTimeMillis() - t0, audioMs = offset, chunks = chunks,
                 speechChunks = chunks, lines = segCount)
-            AppLog.i(ctx, "TestFile", "$name: ${offset / 1000}s audio in ${"%.1f".format((System.currentTimeMillis() - t0) / 1000.0)}s, $segCount lines")
+            AppLog.i(ctx, "MediaUpload", "$name: ${offset / 1000}s audio in ${"%.1f".format((System.currentTimeMillis() - t0) / 1000.0)}s, $segCount lines")
             Progress.done(TRANSCRIBE, "${offset / 1000}s audio in ${"%.1f".format((System.currentTimeMillis() - t0) / 1000.0)}s · $segCount segments")
-        }
+        } finally { AppStatus.whisperRef(-1) } }
         runBlocking { dao.closeClip(clipId, start + offset); dao.setStats(clipId, stats.toJson()) }
 
         if (!summarize || !ModelStore.hasGemma(ctx)) {

@@ -34,7 +34,7 @@ class GemmaSummarizer @PublishedApi internal constructor(private val ctx: Contex
         }
         val e = runCatching { build(Backend.GPU()).also { backendName = "GPU" } }
             .onFailure { AppLog.e(ctx, TAG, "GPU backend failed, falling back to CPU", it) }
-            .getOrNull() ?: build(Backend.CPU()).also { backendName = "CPU" }
+            .getOrNull() ?: build(Backend.CPU(Runtime.getRuntime().availableProcessors())).also { backendName = "CPU" }
         loadMsPending = System.currentTimeMillis() - t0
         AppStatus.gemmaBackend(backendName)
         AppLog.i(ctx, TAG, "Gemma loaded on $backendName ($model) in ${loadMsPending} ms")

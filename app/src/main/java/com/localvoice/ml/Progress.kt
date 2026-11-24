@@ -36,6 +36,8 @@ object Progress {
     fun start(title: String, vararg labels: String) {
         _ui.value = ProgressUi(true, title, labels.map { Stage(it) }, startedMs = System.currentTimeMillis()); mirror()
     }
+    /** Drop the job entirely (e.g. cancelled: its recording was deleted). */
+    fun clear() { _ui.value = ProgressUi(); AppStatus.remove("file") }
     fun setClip(id: Long) = _ui.update { it.copy(clipId = id) }
     fun show() { _ui.update { it.copy(visible = true) } }
     fun dismiss() { _ui.update { it.copy(visible = false) } }
@@ -64,7 +66,7 @@ object Progress {
         if (u.finished || i < 0) { AppStatus.remove("file"); return }
         val cur = u.stages[i]
         AppStatus.put("file", Activity(
-            title = u.title.removePrefix("Progress: "), task = "Test file",
+            title = u.title.substringAfter(" · "), task = "Device Media Upload",
             step = cur.label.substringAfter(". "), stepIndex = i + 1, stepCount = u.stages.size,
             detail = cur.detail, progress = cur.fraction, overall = u.overall,
             stepStartedMs = cur.startedMs, jobStartedMs = u.startedMs,

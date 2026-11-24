@@ -45,8 +45,30 @@ data class Activity(
 
 data class Sys(
     val cpuPct: Float = 0f, val cores: Int = 0, val appMemMb: Int = 0, val availMemMb: Int = 0, val totalMemMb: Int = 0,
-    val batteryPct: Int = 0, val charging: Boolean = false, val batteryTempC: Float = 0f, val thermal: String = "",
-)
+    val batteryPct: Int = 0, val charging: Boolean = false, val batteryTempC: Float = 0f,
+    /** PowerManager thermal status (0 = none … 6 = shutdown). This is what Android throttles on. */
+    val thermalStatus: Int = 0,
+    /** PowerManager thermal headroom: 0 = cool, 1.0 = severe throttling expected; null if unsupported. */
+    val headroom: Float? = null,
+    /** Hottest readable CPU thermal zone, if the system lets apps read it. */
+    val cpuTempC: Float? = null,
+) {
+    val thermal: String get() = thermalName(thermalStatus)
+    /** 0 cool · 1 warm · 2 hot (throttling) · 3 critical — the worst of status, headroom and temperatures. */
+    val heat: Int get() = maxOf(
+        when (thermalStatus) { 0 -> 0; 1 -> 1; 2 -> 2; else -> 3 },
+        headroom?.let { when { it >= 1f -> 3; it >= 0.85f -> 2; it >= 0.6f -> 1; else -> 0 } } ?: 0,
+        when { batteryTempC >= 45f -> 3; batteryTempC >= 41f -> 2; batteryTempC >= 37f -> 1; else -> 0 },
+        cpuTempC?.let { when { it >= 85f -> 3; it >= 70f -> 2; it >= 55f -> 1; else -> 0 } } ?: 0,
+    )
+}
+
+fun thermalName(s: Int) = when (s) {
+    PowerManager.THERMAL_STATUS_NONE -> "Normal"; PowerManager.THERMAL_STATUS_LIGHT -> "Light"
+    PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"; PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
+    PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"; PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
+    PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown"; else -> "Unknown"
+}
 
 data class StatusState(
     val rec: Rec? = null,
@@ -97,7 +119,10 @@ object AppStatus {
                 batteryPct = level * 100 / scale,
                 charging = (bat?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0,
                 batteryTempC = (bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f,
-                thermal = thermalName(pm.currentThermalStatus),
+                thermalStatus = pm.currentThermalStatus,
+                headroom = if (android.os.Build.VERSION.SDK_INT >= 30)
+                    pm.getThermalHeadroom(10).takeIf { !it.isNaN() } else null,
+                cpuTempC = cpuTemp(),
             )
             _s.update { it.copy(sys = sys, whisperModel = ModelStore.whisperName(ctx), gemmaModel = ModelStore.gemmaName(ctx)) }
             delay(2000)
@@ -111,10 +136,13 @@ object AppStatus {
         f[11].toLong() + f[12].toLong()
     }.getOrDefault(-1L)
 
-    private fun thermalName(s: Int) = when (s) {
-        PowerManager.THERMAL_STATUS_NONE -> "Normal"; PowerManager.THERMAL_STATUS_LIGHT -> "Light"
-        PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"; PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
-        PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"; PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
-        else -> "Shutdown"
-    }
+    /** Max CPU zone temperature from /sys/class/thermal (readable on some devices only; null otherwise). */
+    private fun cpuTemp(): Float? = runCatching {
+        File("/sys/class/thermal").listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty().mapNotNull { z ->
+            val type = runCatching { File(z, "type").readText().trim().lowercase() }.getOrNull() ?: return@mapNotNull null
+            if (!(type.startsWith("cpu") || type.contains("cpuss"))) return@mapNotNull null
+            val raw = runCatching { File(z, "temp").readText().trim().toFloat() }.getOrNull() ?: return@mapNotNull null
+            (if (raw > 1000) raw / 1000f else raw).takeIf { it in 5f..130f }
+        }.maxOrNull()
+    }.getOrNull()
 }

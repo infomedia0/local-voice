@@ -87,6 +87,7 @@ class RecordingService : Service() {
         try {
             if (clipId != 0L) dao.closeClip(clipId, end)
             AppStatus.rec { it?.copy(endMs = end, stage = RecStage.FINALIZING) }
+            Processing.throwIfCancelled(clipId)
             notify("Finishing transcription of ${curName()}…", null)
             transcriber?.finish()
             val segs = if (clipId != 0L) dao.segments(clipId) else emptyList()
@@ -122,12 +123,21 @@ class RecordingService : Service() {
             AppStatus.rec { it?.copy(stage = RecStage.DONE, summaryProgress = 1f) }
         } catch (t: Throwable) {
             stage = RecStage.FAILED
-            AppLog.e(this, TAG, "Finalizing ${curName()} failed", t)
+            if (t is ProcessingCancelled || Processing.isCancelled(clipId)) AppLog.i(this, TAG, "Processing of ${curName()} cancelled by user")
+            else AppLog.e(this, TAG, "Finalizing ${curName()} failed", t)
             AppStatus.rec { it?.copy(stage = RecStage.FAILED, message = t.message ?: t.javaClass.simpleName) }
         } finally {
             running = false
             wake?.takeIf { it.isHeld }?.release()
-            AppStatus.clearRecLater(clipId, if (stage == RecStage.DONE) 4000 else 15000)
+            if (Processing.isCancelled(clipId)) {
+                // User cancelled: let the transcriber drain (it skips cancelled chunks), then delete everything.
+                withContext(NonCancellable) {
+                    runCatching { transcriber?.finish() }
+                    runCatching { Recordings.delete(this@RecordingService, clipId, "processing cancelled") }
+                }
+                Processing.clear(clipId)
+                AppStatus.rec { r -> if (r?.clipId == clipId) null else r }
+            } else AppStatus.clearRecLater(clipId, if (stage == RecStage.DONE) 4000 else 15000)
             withContext(NonCancellable + Dispatchers.Main) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         }
     }
@@ -148,7 +158,7 @@ class RecordingService : Service() {
         }
         rec.startRecording()
         try {
-            while (!stopRequested) {
+            while (!stopRequested && !Processing.isCancelled(clipId)) {
                 val r = rec.read(block, 0, block.size)
                 if (r <= 0) { if (r < 0) AppLog.e(this, TAG, "AudioRecord.read error $r"); Thread.sleep(20); continue }
                 wav.write(block, r)

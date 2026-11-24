@@ -47,9 +47,10 @@ fun StatusBar(s: StatusState, now: Long) {
                 if (s.rec?.stage == RecStage.RECORDING) PulsingDot()
                 if (collapsed) {
                     val (line, warn) = summaryLine(s, now)
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(heatColor(s.sys.heat)))
                     Text(line, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                        color = if (warn) RecRed else MaterialTheme.colorScheme.onSurface)
+                        color = if (warn) heatColor(s.sys.heat) else MaterialTheme.colorScheme.onSurface)
                 } else {
                     val n = s.activities.size
                     Text(when {
@@ -69,10 +70,6 @@ fun StatusBar(s: StatusState, now: Long) {
                     Text("Tasks running: ${s.activities.size}", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 s.activities.values.forEach { a -> ActivityLine(a, now) }
-                val w = s.whisperModel + if (s.whisperLoaded > 0) " ●" else ""
-                val g = s.gemmaModel + if (s.gemmaBackend.isNotEmpty()) " ● ${s.gemmaBackend}" else ""
-                Text("Whisper: $w   Gemma: $g", style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SysLine(s.sys)
             }
         }
@@ -82,7 +79,7 @@ fun StatusBar(s: StatusState, now: Long) {
 /**
  * The collapsed line, most important first:
  * recording state + timer, then the busiest task's step and %, "+N" more tasks, then CPU and temperature.
- * Returns (text, warn) where warn = thermal Severe or worse.
+ * Returns (text, warn) where warn = device is hot/throttling (heat level ≥ 2).
  */
 private fun summaryLine(s: StatusState, now: Long): Pair<String, Boolean> {
     val parts = mutableListOf<String>()
@@ -98,8 +95,9 @@ private fun summaryLine(s: StatusState, now: Long): Pair<String, Boolean> {
     if (s.rec == null && tasks.isEmpty()) parts += "Idle"
     val y = s.sys
     parts += "CPU ${y.cpuPct.toInt()}%"
-    parts += "${"%.0f".format(y.batteryTempC)}°C" + if (y.thermal !in setOf("", "Normal", "Light")) " ${y.thermal}" else ""
-    return parts.joinToString(" · ") to (y.thermal in setOf("Severe", "Critical", "Emergency", "Shutdown"))
+    parts += (y.cpuTempC?.let { "SoC %.0f°C".format(it) } ?: "Batt %.0f°C".format(y.batteryTempC)) +
+        if (y.thermalStatus > 0) " ${y.thermal}" else ""
+    return parts.joinToString(" · ") to (y.heat >= 2)
 }
 
 private fun stageLabel(st: RecStage) = when (st) {
@@ -153,20 +151,35 @@ private fun ActivityLine(a: Activity, now: Long) {
     }
 }
 
+/** Colour for a heat level (0 cool … 3 critical); readable in light and dark themes. */
+@Composable
+fun heatColor(level: Int): Color = when (level) {
+    0 -> Color(0xFF43A047)       // green: no throttling
+    1 -> Color(0xFFF9A825)       // amber: warm
+    2 -> Color(0xFFEF6C00)       // orange: throttling
+    else -> RecRed               // red: severe / critical
+}
+
 @Composable
 private fun SysLine(y: Sys) {
-    val thermalColor = when (y.thermal) {
-        "Normal", "Light", "" -> MaterialTheme.colorScheme.onSurfaceVariant
-        "Moderate" -> Color(0xFFF9A825)
-        else -> RecRed
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val st = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
-        Text("CPU ${y.cpuPct.toInt()}%", style = st)
-        Text("App ${"%.1f".format(y.appMemMb / 1024f)}G", style = st)
-        Text("Free ${"%.1f".format(y.availMemMb / 1024f)}/${"%.0f".format(y.totalMemMb / 1024f)}G", style = st)
-        Text("${"%.1f".format(y.batteryTempC)}°C ${y.thermal}", style = st, color = thermalColor)
-        Text("${y.batteryPct}%${if (y.charging) "⚡" else ""}", style = st)
+    val st = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("CPU ${y.cpuPct.toInt()}%", style = st)
+            Text("App ${"%.1f".format(y.appMemMb / 1024f)}G", style = st)
+            Text("Free ${"%.1f".format(y.availMemMb / 1024f)}/${"%.0f".format(y.totalMemMb / 1024f)}G", style = st)
+            Text("${y.batteryPct}%${if (y.charging) "⚡" else ""}", style = st)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val c = heatColor(y.heat)
+            Box(Modifier.size(8.dp).clip(CircleShape).background(c))
+            Text("Thermal ${y.thermal}", style = st, color = c, fontWeight = FontWeight.SemiBold)
+            y.headroom?.let { Text("Load ${(it * 100).toInt()}%", style = st, color = heatColor(
+                when { it >= 1f -> 3; it >= 0.85f -> 2; it >= 0.6f -> 1; else -> 0 })) }
+            y.cpuTempC?.let { Text("SoC %.0f°C".format(it), style = st) }
+            Text("Batt %.1f°C".format(y.batteryTempC), style = st, color = heatColor(
+                when { y.batteryTempC >= 45f -> 3; y.batteryTempC >= 41f -> 2; y.batteryTempC >= 37f -> 1; else -> 0 }))
+        }
     }
 }
 

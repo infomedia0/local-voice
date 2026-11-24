@@ -23,6 +23,12 @@ class WatchdogReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        fun cancel(c: Context) {
+            val pi = PendingIntent.getBroadcast(c, 0, Intent(c, WatchdogReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE) ?: return
+            c.getSystemService(AlarmManager::class.java).cancel(pi); pi.cancel()
+        }
+
         fun schedule(c: Context) {
             val am = c.getSystemService(AlarmManager::class.java)
             val pi = PendingIntent.getBroadcast(c, 0, Intent(c, WatchdogReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)

@@ -45,8 +45,9 @@ import kotlinx.coroutines.flow.Flow
     @Query("SELECT COUNT(*) FROM Segment WHERE clipId=:id") fun segmentCount(id: Long): Flow<Int>
     @Query("SELECT MAX(absStartMs) FROM Segment WHERE clipId=:id") suspend fun lastSegmentMs(id: Long): Long?
     @Query("SELECT * FROM Clip WHERE endMs IS NOT NULL AND summary IS NULL ORDER BY startMs") suspend fun unsummarized(): List<Clip>
-    @Query("SELECT * FROM DaySummary ORDER BY day DESC") fun daySummaries(): Flow<List<DaySummary>>
+    @Query("SELECT * FROM DaySummary ORDER BY createdMs DESC") fun daySummaries(): Flow<List<DaySummary>>
     @Upsert suspend fun upsert(d: DaySummary)
+    @Query("DELETE FROM DaySummary WHERE day=:name") suspend fun deleteDaySummary(name: String)
     @Query("DELETE FROM Segment WHERE clipId IN (SELECT id FROM Clip WHERE startMs < :before)") suspend fun deleteOldSegments(before: Long)
     @Query("SELECT * FROM Clip WHERE startMs < :before") suspend fun oldClips(before: Long): List<Clip>
     @Query("DELETE FROM Clip WHERE startMs < :before") suspend fun deleteOldClips(before: Long)

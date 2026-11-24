@@ -3,6 +3,17 @@
 Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`; from 1.3.1 code = major*10000 + minor*100 + patch).
 APKs are named `LocalVoice-v<version>-<buildType>.apk`.
 
+## Unreleased (since 1.3.1)
+- ⋮ → Exit app (with confirmation): stops recording cleanly (audio so far is saved), stops background work and the
+  watchdog, unloads the Whisper/Gemma models and ends the app process; unfinished summaries run the next time the app opens.
+- Daily summary is now manual only (⋮ → Daily summary); the automatic 18:00 job is removed (and cancelled on upgrade).
+  Each run creates a new report "daily-summary-DDMMYY-HH:MM", opens it, and also lists it among the recordings
+  (newest first, with collapse/expand and delete).
+- Removed "Past daily summaries" from the ⋮ menu — reports are listed on the Home screen with the recordings.
+- Fixed: daily summaries silently produced nothing (no message when there was nothing to summarize, errors not
+  logged, and Android's 10-minute background limit could stop long runs). Now runs in-app with a visible status.
+- Menu item renamed to "About".
+
 ## 1.3.1
 - Status bar: model names removed (they are in the Models card and ⋮ → Models).
 - Thermal tracking reworked: Android's thermal status plus thermal headroom ("Load", where 100% = severe throttling),

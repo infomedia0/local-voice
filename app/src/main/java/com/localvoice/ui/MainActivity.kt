@@ -43,9 +43,12 @@ import com.localvoice.R
 import com.localvoice.data.*
 import com.localvoice.ml.*
 import com.localvoice.service.RecordingService
+import com.localvoice.service.WatchdogReceiver
 import com.localvoice.status.*
 import com.localvoice.work.SummaryWorker
+import com.localvoice.work.DayReports
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -68,7 +71,7 @@ class MainActivity : ComponentActivity() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         applySystemBars(ThemePref.get(this) ?: systemDark)
         super.onCreate(b)
-        scheduleDaily()
+        cancelLegacyDailyJob()
         recoverInterruptedSessions()
         setContent {
             var dark by remember { mutableStateOf(ThemePref.get(this) ?: systemDark) }
@@ -85,15 +88,8 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (dark) 0xFF111318.toInt() else 0xFFFBF8FF.toInt()))
     }
 
-    private fun scheduleDaily() {
-        val now = Calendar.getInstance()
-        val t = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, 18); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }
-        if (t.before(now)) t.add(Calendar.DAY_OF_YEAR, 1)
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork("daily", ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<SummaryWorker>(1, java.util.concurrent.TimeUnit.DAYS)
-                .setInitialDelay(t.timeInMillis - now.timeInMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .setInputData(workDataOf(SummaryWorker.KEY_DAY to true)).build())
-    }
+    /** Daily summary is manual-only (⋮ → Daily summary); remove the 18:00 job older versions scheduled. */
+    private fun cancelLegacyDailyJob() = WorkManager.getInstance(this).cancelUniqueWork("daily")
 
     /** A session left open by a crash/kill: close it at its last transcript line and queue its summary. */
     private fun recoverInterruptedSessions() = lifecycleScope.launch(Dispatchers.IO) {
@@ -106,7 +102,9 @@ class MainActivity : ComponentActivity() {
             dao.closeClip(c.id, end)
             AppLog.e(this@MainActivity, "Recovery", "Recovered interrupted session ${ClipNames.nameOf(c)}")
         }
-        if (open.isNotEmpty()) WorkManager.getInstance(this@MainActivity).enqueue(OneTimeWorkRequestBuilder<SummaryWorker>().build())
+        // Also covers summaries left unfinished by Exit app or a crash.
+        if ((open.isNotEmpty() || dao.unsummarized().isNotEmpty()) && ModelStore.hasGemma(this@MainActivity))
+            WorkManager.getInstance(this@MainActivity).enqueue(OneTimeWorkRequestBuilder<SummaryWorker>().addTag(SummaryWorker.TAG_ONESHOT).build())
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -118,6 +116,9 @@ class MainActivity : ComponentActivity() {
         val prog by Progress.ui.collectAsState()
         var screen by remember { mutableStateOf(Screen.HOME) }
         var menu by remember { mutableStateOf(false) }
+        var confirmExit by remember { mutableStateOf(false) }
+        var exiting by remember { mutableStateOf(false) }
+        val exitScope = rememberCoroutineScope()
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         LaunchedEffect(Unit) { AppStatus.sampleLoop(ctx) }
         LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(500) } }
@@ -135,7 +136,7 @@ class MainActivity : ComponentActivity() {
             topBar = {
                 TopAppBar(
                     title = { Column {
-                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Day summaries"; Screen.LOG -> "Log"; Screen.ABOUT -> "About"; Screen.MODEL_INFO -> "Models" })
+                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Daily summaries"; Screen.LOG -> "Log"; Screen.ABOUT -> "About"; Screen.MODEL_INFO -> "Models" })
                         Text("v${BuildConfig.VERSION_NAME} · on-device", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } },
@@ -147,9 +148,10 @@ class MainActivity : ComponentActivity() {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Day summaries") }, onClick = { menu = false; screen = Screen.DAYS })
-                                DropdownMenuItem(text = { Text("Generate today's summary") }, enabled = ModelStore.hasGemma(ctx),
-                                    onClick = { menu = false; enqueueDaySummary() })
+                                DropdownMenuItem(text = { Text("Daily summary") }, onClick = {
+                                    menu = false; screen = Screen.DAYS
+                                    Jobs.scope.launch { DayReports.generate(applicationContext) }
+                                })
                                 HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Disable battery optimization") }, onClick = { menu = false; requestBatteryExemption() })
                                 DropdownMenuItem(text = { Text("App settings (set Unrestricted)") }, onClick = {
@@ -163,7 +165,10 @@ class MainActivity : ComponentActivity() {
                                     onClick = { menu = false; setDark(!dark) })
                                 HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { menu = false; screen = Screen.LOG })
-                                DropdownMenuItem(text = { Text("About · models · changelog") }, onClick = { menu = false; screen = Screen.ABOUT })
+                                DropdownMenuItem(text = { Text("About") }, onClick = { menu = false; screen = Screen.ABOUT })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Exit app", color = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; confirmExit = true })
                             }
                         }
                     },
@@ -180,10 +185,53 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (prog.visible) ProgressDialog(prog)
+        if (confirmExit) {
+            val busy = status.rec != null || status.activities.isNotEmpty()
+            AlertDialog(
+                onDismissRequest = { confirmExit = false },
+                title = { Text("Exit Local Voice?") },
+                text = { Text(
+                    (if (busy) "Work is in progress. Recording stops and the audio so far is saved; unfinished transcription " +
+                        "or summaries stop now (pending summaries run the next time you open the app).\n\n" else "") +
+                    "All screens close, the Whisper and Gemma models are unloaded from memory and the app is shut down.") },
+                confirmButton = { Button(onClick = { confirmExit = false; exiting = true; exitScope.launch { exitApp() } },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError)) { Text("Exit app") } },
+                dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Cancel") } },
+            )
+        }
+        if (exiting) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.Center) {
+            Card { Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CircularProgressIndicator()
+                Text("Saving and closing…")
+            } }
+        }
     }
 
-    private fun enqueueDaySummary() = WorkManager.getInstance(this).enqueue(
-        OneTimeWorkRequestBuilder<SummaryWorker>().setInputData(workDataOf(SummaryWorker.KEY_DAY to true)).build())
+    /**
+     * Exit app: finish the recording file cleanly, stop all background work, unload models and end the process.
+     * Native model memory (Whisper/Gemma) is released when the process ends.
+     */
+    private suspend fun exitApp() {
+        AppLog.i(this, "App", "Exit requested by user")
+        // 1. Stop capture first so the WAV file header is written and the recording row is closed.
+        if (AppStatus.state.value.rec?.stage == RecStage.RECORDING) {
+            RecordingService.stop(this)
+            withTimeoutOrNull(5000) { AppStatus.state.first { it.rec?.stage != RecStage.RECORDING } }
+        }
+        // 2. No watchdog alerts or background summary jobs after exit.
+        getSharedPreferences("rec", MODE_PRIVATE).edit().putBoolean("want", false).commit()
+        WatchdogReceiver.cancel(this)
+        WorkManager.getInstance(this).cancelAllWorkByTag(SummaryWorker.TAG_ONESHOT)
+        stopService(Intent(this, RecordingService::class.java))
+        AppLog.i(this, "App", "Exited: models unloaded, process ending")
+        delay(300)
+        // 3. Close the task and end the process — frees all memory, threads and loaded models.
+        finishAndRemoveTask()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     private fun requestBatteryExemption() {
         val pm = getSystemService(PowerManager::class.java)
@@ -197,6 +245,7 @@ class MainActivity : ComponentActivity() {
     private fun Home(pad: PaddingValues, dao: VoiceDao, status: StatusState, prog: ProgressUi, now: Long) {
         val ctx = this
         val clips by dao.clips().collectAsState(emptyList())
+        val reports by dao.daySummaries().collectAsState(emptyList())
         val modelsRev by ModelImports.revision.collectAsState()
         val whisperOk = remember(modelsRev) { ModelStore.hasWhisper(ctx) }
         val gemmaOk = remember(modelsRev) { ModelStore.hasGemma(ctx) }
@@ -260,8 +309,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item { Text("Recordings", style = MaterialTheme.typography.titleMedium) }
-            if (clips.isEmpty()) item { Text("No recordings yet.", style = MaterialTheme.typography.bodySmall) }
-            items(clips, key = { it.id }) { c -> ClipCard(c, dao, status.rec, prog) }
+            // Recordings and daily-summary reports in one list, newest first.
+            val entries = (clips.map { it.startMs to (it as Any) } + reports.map { it.createdMs to (it as Any) }).sortedByDescending { it.first }
+            if (entries.isEmpty()) item { Text("No recordings yet.", style = MaterialTheme.typography.bodySmall) }
+            items(entries, key = { (_, e) -> if (e is Clip) "clip-${e.id}" else "report-${(e as DaySummary).day}" }) { (_, e) ->
+                if (e is Clip) ClipCard(e, dao, status.rec, prog) else ReportCard(e as DaySummary, dao)
+            }
         }
 
         nameAfterStop?.let { (clipId, defaultName) ->
@@ -512,18 +565,31 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Days(pad: PaddingValues, dao: VoiceDao) {
-        val days by dao.daySummaries().collectAsState(emptyList())
+        val reports by dao.daySummaries().collectAsState(emptyList())
+        val st by DayReports.state.collectAsState()
+        val fmt = remember { SimpleDateFormat("EEE d MMM yyyy, HH:mm", Locale.getDefault()) }
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Button(enabled = ModelStore.hasGemma(this@MainActivity), onClick = { enqueueDaySummary() }) { Text("Generate today's summary") }
-                Text("Also runs automatically every day at 18:00.", style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(enabled = ModelStore.hasGemma(this@MainActivity) && !st.running, modifier = Modifier.fillMaxWidth(),
+                        onClick = { Jobs.scope.launch { DayReports.generate(applicationContext) } }) {
+                        Text(if (st.running) "Generating…" else "Generate daily summary now")
+                    }
+                    Text("Each run creates a new report named \"daily-summary-DDMMYY-HH:MM\" from today's recording summaries. It also appears in the recordings list.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            if (days.isEmpty()) item { Text("No day summaries yet.") }
-            items(days, key = { it.day }) { d ->
-                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                    Text(d.day, style = MaterialTheme.typography.titleMedium); MarkdownText(d.text)
-                } }
+            if (st.message.isNotEmpty()) item {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor =
+                    if (st.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(st.message, style = MaterialTheme.typography.bodyMedium)
+                        if (st.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
             }
+            if (reports.isEmpty() && !st.running) item { Text("No daily summaries yet.", style = MaterialTheme.typography.bodyMedium) }
+            itemsIndexed(reports, key = { _, d -> d.day }) { i, d -> ReportCard(d, dao, initiallyOpen = i == 0) }
         }
     }
 

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.Flow
     @Query("UPDATE Clip SET endMs=:end WHERE id=:id") suspend fun closeClip(id: Long, end: Long)
     @Query("UPDATE Clip SET summary=:s WHERE id=:id") suspend fun setSummary(id: Long, s: String)
     @Query("UPDATE Clip SET name=:name WHERE id=:id") suspend fun rename(id: Long, name: String)
+    @Query("DELETE FROM Segment WHERE clipId=:id") suspend fun deleteSegments(id: Long)
+    @Query("DELETE FROM Clip WHERE id=:id") suspend fun deleteClip(id: Long)
     @Query("SELECT * FROM Clip ORDER BY startMs DESC") fun clips(): Flow<List<Clip>>
     @Query("SELECT * FROM Clip WHERE id=:id") suspend fun clip(id: Long): Clip?
     @Query("SELECT * FROM Clip WHERE endMs IS NULL") suspend fun openClips(): List<Clip>

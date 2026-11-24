@@ -3,6 +3,12 @@
 Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`, code = major*100 + minor).
 APKs are named `LocalVoice-v<version>-<buildType>.apk`.
 
+## 1.2
+- Recording cards collapse/expand with a caret next to the title; collapsed shows name + info,
+  expanded shows the summary, with transcript on demand.
+- Summaries (recordings and day summaries) render Markdown: headings, lists, bold/italic, code, quotes.
+- Delete a recording (audio, transcript, summary) with confirmation.
+
 ## 1.1
 - Live sessions run Start → Stop as one recording; 30 s chunks are transcribed while recording; on Stop
   the last chunk is transcribed, then Gemma summarizes. Stop asks for a name.

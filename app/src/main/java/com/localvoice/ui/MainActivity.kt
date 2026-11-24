@@ -10,14 +10,18 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -313,8 +317,10 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ClipCard(c: Clip, dao: VoiceDao, live: Rec?) {
-        var open by remember { mutableStateOf(false) }
+        var open by rememberSaveable(c.id) { mutableStateOf(false) }
+        var showTranscript by rememberSaveable(c.id) { mutableStateOf(false) }
         var rename by remember { mutableStateOf(false) }
+        var confirmDelete by remember { mutableStateOf(false) }
         val count by dao.segmentCount(c.id).collectAsState(0)
         val scope = rememberCoroutineScope()
         val fmt = remember { SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()) }
@@ -328,24 +334,56 @@ class MainActivity : ComponentActivity() {
             c.summary == null -> "summary pending"
             else -> ""
         }
-        Card(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Collapsed: title + info; tap anywhere to expand. Expanded: only the caret collapses it.
+        Card(Modifier.fillMaxWidth().then(if (!open) Modifier.clickable { open = true } else Modifier)) {
+          Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(ClipNames.nameOf(c), style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
                 if (state.isNotEmpty()) Text(state, style = MaterialTheme.typography.labelSmall,
                     color = if (state.startsWith("●")) RecRed else MaterialTheme.colorScheme.primary)
+                IconButton(onClick = { open = !open }) {
+                    Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (open) "Collapse" else "Expand")
+                }
             }
             val dur = (c.endMs ?: System.currentTimeMillis()) - c.startMs
-            Text("${fmt.format(Date(c.startMs))} · ${Transcriber.mmss(dur)} · $count lines", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            c.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            if (open) {
-                val segs by dao.segmentsFlow(c.id).collectAsState(emptyList())
+            Text("${fmt.format(Date(c.startMs))} · ${Transcriber.mmss(dur)} · $count lines" +
+                    if (!open && c.summary != null && c.summary != "(no speech)") " · summary ready" else "",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (open) Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HorizontalDivider()
-                Text(if (segs.isEmpty()) "No transcript yet." else segs.joinToString("\n") { "[${tfmt.format(Date(it.absStartMs))}] ${it.text}" },
-                    style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { rename = true }) { Text("Rename") }
-            } else Text("Tap for transcript", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } }
+                when (val sum = c.summary) {
+                    null -> Text("No summary yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> MarkdownText(sum)
+                }
+                Row {
+                    TextButton(onClick = { showTranscript = !showTranscript }) { Text(if (showTranscript) "Hide transcript" else "Show transcript") }
+                    TextButton(onClick = { rename = true }) { Text("Rename") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(enabled = !isLive, onClick = { confirmDelete = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
+                }
+                if (showTranscript) {
+                    val segs by dao.segmentsFlow(c.id).collectAsState(emptyList())
+                    Text(if (segs.isEmpty()) "No transcript yet." else segs.joinToString("\n") { "[${tfmt.format(Date(it.absStartMs))}] ${it.text}" },
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+          }
+        }
+        if (confirmDelete) AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete recording?") },
+            text = { Text("\"${ClipNames.nameOf(c)}\" — its audio file, transcript and summary are permanently deleted. This cannot be undone.") },
+            confirmButton = { Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), onClick = {
+                confirmDelete = false
+                scope.launch(Dispatchers.IO) {
+                    if (!c.path.startsWith("import:")) java.io.File(c.path).delete()
+                    dao.deleteSegments(c.id); dao.deleteClip(c.id)
+                    AppLog.i(this@MainActivity, "Recordings", "Deleted ${ClipNames.nameOf(c)}")
+                }
+            }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } })
         if (rename) {
             var name by remember { mutableStateOf(ClipNames.nameOf(c)) }
             AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename recording") },
@@ -372,7 +410,7 @@ class MainActivity : ComponentActivity() {
             if (days.isEmpty()) item { Text("No day summaries yet.") }
             items(days, key = { it.day }) { d ->
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                    Text(d.day, style = MaterialTheme.typography.titleMedium); Text(d.text)
+                    Text(d.day, style = MaterialTheme.typography.titleMedium); MarkdownText(d.text)
                 } }
             }
         }

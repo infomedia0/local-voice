@@ -5,11 +5,12 @@ data class WhisperSegment(val startMs: Long, val endMs: Long, val text: String)
 /** Wraps a native whisper.cpp context. Not thread-safe: call from one thread at a time. */
 class WhisperContext private constructor(private var handle: Long) : AutoCloseable {
 
-    fun transcribe(pcm16kMono: FloatArray, threads: Int = DEFAULT_THREADS, lang: String = "en"): List<WhisperSegment> {
+    /** @param prompt text that came just before this audio (previous chunk); empty for none. */
+    fun transcribe(pcm16kMono: FloatArray, threads: Int = DEFAULT_THREADS, lang: String = "en", prompt: String = ""): List<WhisperSegment> {
         check(handle != 0L) { "closed" }
         // Max throttle: raise this thread (ggml worker threads inherit it) to top priority.
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
-        return nativeTranscribe(handle, pcm16kMono, threads, lang).lineSequence()
+        return nativeTranscribe(handle, pcm16kMono, threads, lang, prompt).lineSequence()
             .filter { it.isNotBlank() }
             .mapNotNull {
                 val p = it.split('|', limit = 3)
@@ -20,7 +21,7 @@ class WhisperContext private constructor(private var handle: Long) : AutoCloseab
     override fun close() { if (handle != 0L) { nativeFree(handle); handle = 0 } }
 
     private external fun nativeFree(h: Long)
-    private external fun nativeTranscribe(h: Long, a: FloatArray, t: Int, l: String): String
+    private external fun nativeTranscribe(h: Long, a: FloatArray, t: Int, l: String, prompt: String): String
     private external fun nativeInit(path: String): Long
 
     companion object {

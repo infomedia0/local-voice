@@ -24,8 +24,24 @@ data class Rec(
     val summaryProgress: Float? = null, val message: String = "",
 )
 
-/** One line in the status bar: something the app is working on right now. */
-data class Activity(val title: String, val detail: String, val progress: Float? = null, val busy: Boolean = true, val model: String = "")
+/** One task in the bottom panel: what is running, which step, and how far along. */
+data class Activity(
+    /** What it is working on, e.g. a recording or file name. */
+    val title: String,
+    val detail: String = "",
+    /** Progress of the current step; null = unknown (see [expectedMs]). */
+    val progress: Float? = null,
+    val busy: Boolean = true,
+    val model: String = "",
+    /** Kind of task, e.g. "Test file", "Live transcription", "Summary". */
+    val task: String = "",
+    val step: String = "", val stepIndex: Int = 0, val stepCount: Int = 0,
+    /** Whole-task progress when the task has several steps. */
+    val overall: Float? = null,
+    val stepStartedMs: Long = 0L, val jobStartedMs: Long = 0L,
+    /** Expected step duration (e.g. last chunk's time) used to estimate progress when [progress] is null. */
+    val expectedMs: Long = 0L,
+)
 
 data class Sys(
     val cpuPct: Float = 0f, val cores: Int = 0, val appMemMb: Int = 0, val availMemMb: Int = 0, val totalMemMb: Int = 0,

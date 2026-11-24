@@ -1,6 +1,6 @@
 // Single source of truth for the app version. Bump here for every release.
-val appVersionName = "1.2"
-val appVersionCode = 102 // major*100 + minor
+val appVersionName = "1.3"
+val appVersionCode = 103 // major*100 + minor
 
 plugins {
     id("com.android.application")
@@ -31,6 +31,15 @@ android {
         }
     }
 }
+// Ship CHANGELOG.md inside the APK so the About screen can show it.
+val changelogDir = layout.buildDirectory.dir("generated/changelog")
+val copyChangelog by tasks.registering(Copy::class) {
+    from(rootProject.file("CHANGELOG.md"))
+    into(changelogDir)
+}
+android.sourceSets["main"].assets.srcDir(changelogDir)
+tasks.named("preBuild") { dependsOn(copyChangelog) }
+
 dependencies {
     implementation(project(":whisper"))
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

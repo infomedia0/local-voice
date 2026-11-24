@@ -5,9 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -25,12 +28,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import androidx.work.*
 import com.localvoice.BuildConfig
+import com.localvoice.R
 import com.localvoice.data.*
 import com.localvoice.ml.*
 import com.localvoice.service.RecordingService
@@ -40,14 +48,40 @@ import kotlinx.coroutines.*
 import java.text.SimpleDateFormat
 import java.util.*
 
-private enum class Screen { HOME, DAYS, LOG }
+private enum class Screen { HOME, DAYS, LOG, ABOUT }
+
+private data class PendingImport(val uri: Uri, val name: String, val durationMs: Long?, val sizeBytes: Long?)
+
+private fun humanDuration(ms: Long): String {
+    val s = ms / 1000
+    return when {
+        s >= 3600 -> "${s / 3600} h ${s / 60 % 60} min"
+        s >= 60 -> "${s / 60} min${if (s % 60 != 0L) " ${s % 60} s" else ""}"
+        else -> "$s s"
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        applySystemBars(ThemePref.get(this) ?: systemDark)
         super.onCreate(b)
         scheduleDaily()
         recoverInterruptedSessions()
-        setContent { MaterialTheme { App() } }
+        setContent {
+            var dark by remember { mutableStateOf(ThemePref.get(this) ?: systemDark) }
+            LaunchedEffect(dark) { applySystemBars(dark) }
+            AppTheme(dark) { App(dark) { dark = it; ThemePref.set(this, it) } }
+        }
+    }
+
+    /** Status/nav bar icons must contrast with our bars (Android 15 draws edge-to-edge): dark icons on light, light on dark. */
+    private fun applySystemBars(dark: Boolean) {
+        val t = android.graphics.Color.TRANSPARENT
+        val style = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t)
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (dark) 0xFF111318.toInt() else 0xFFFBF8FF.toInt()))
     }
 
     private fun scheduleDaily() {
@@ -64,7 +98,8 @@ class MainActivity : ComponentActivity() {
     private fun recoverInterruptedSessions() = lifecycleScope.launch(Dispatchers.IO) {
         if (RecordingService.running) return@launch
         val dao = AppDb.get(this@MainActivity).dao()
-        val open = dao.openClips()
+        val importing = Progress.ui.value.takeIf { it.running }?.clipId
+        val open = dao.openClips().filter { it.id != importing }
         open.forEach { c ->
             val end = maxOf(dao.lastSegmentMs(c.id) ?: c.startMs, c.startMs)
             dao.closeClip(c.id, end)
@@ -75,14 +110,13 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    fun App() {
+    fun App(dark: Boolean, setDark: (Boolean) -> Unit) {
         val ctx = this
         val dao = remember { AppDb.get(ctx).dao() }
         val status by AppStatus.state.collectAsState()
         val prog by Progress.ui.collectAsState()
         var screen by remember { mutableStateOf(Screen.HOME) }
         var menu by remember { mutableStateOf(false) }
-        var about by remember { mutableStateOf(false) }
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         LaunchedEffect(Unit) { AppStatus.sampleLoop(ctx) }
         LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(500) } }
@@ -100,7 +134,7 @@ class MainActivity : ComponentActivity() {
             topBar = {
                 TopAppBar(
                     title = { Column {
-                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Day summaries"; Screen.LOG -> "Log" })
+                        Text(when (screen) { Screen.HOME -> "Local Voice"; Screen.DAYS -> "Day summaries"; Screen.LOG -> "Log"; Screen.ABOUT -> "About" })
                         Text("v${BuildConfig.VERSION_NAME} · on-device", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } },
@@ -122,8 +156,11 @@ class MainActivity : ComponentActivity() {
                                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                                 })
                                 HorizontalDivider()
+                                DropdownMenuItem(text = { Text(if (dark) "Light theme" else "Dark theme") },
+                                    onClick = { menu = false; setDark(!dark) })
+                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { menu = false; screen = Screen.LOG })
-                                DropdownMenuItem(text = { Text("About") }, onClick = { menu = false; about = true })
+                                DropdownMenuItem(text = { Text("About · models · changelog") }, onClick = { menu = false; screen = Screen.ABOUT })
                             }
                         }
                     },
@@ -135,10 +172,10 @@ class MainActivity : ComponentActivity() {
                 Screen.HOME -> Home(pad, dao, status, prog, now)
                 Screen.DAYS -> Days(pad, dao)
                 Screen.LOG -> LogScreen(pad)
+                Screen.ABOUT -> AboutScreen(pad, status)
             }
         }
         if (prog.visible) ProgressDialog(prog)
-        if (about) AboutDialog(status) { about = false }
     }
 
     private fun enqueueDaySummary() = WorkManager.getInstance(this).enqueue(
@@ -156,81 +193,93 @@ class MainActivity : ComponentActivity() {
     private fun Home(pad: PaddingValues, dao: VoiceDao, status: StatusState, prog: ProgressUi, now: Long) {
         val ctx = this
         val clips by dao.clips().collectAsState(emptyList())
-        var whisperOk by remember { mutableStateOf(ModelStore.hasWhisper(ctx)) }
-        var gemmaOk by remember { mutableStateOf(ModelStore.hasGemma(ctx)) }
-        var importing by remember { mutableStateOf<String?>(null) }
-        var showModels by remember { mutableStateOf(!(whisperOk && gemmaOk)) }
-        var stopDialog by remember { mutableStateOf(false) }
+        val modelsRev by ModelImports.revision.collectAsState()
+        val whisperOk = remember(modelsRev) { ModelStore.hasWhisper(ctx) }
+        val gemmaOk = remember(modelsRev) { ModelStore.hasGemma(ctx) }
+        var nameAfterStop by remember { mutableStateOf<Pair<Long, String>?>(null) }
         val scope = rememberCoroutineScope()
 
         val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             if (it[Manifest.permission.RECORD_AUDIO] == true) RecordingService.start(ctx)
         }
-        fun importer(dest: java.io.File, label: String, done: () -> Unit) = { u: Uri? ->
-            if (u != null) {
-                importing = label
-                scope.launch(Dispatchers.IO) {
-                    runCatching { ModelStore.import(ctx, u, dest) }
-                        .onSuccess { AppLog.i(ctx, "Models", "Imported $label: ${ModelStore.run { if (label == "Whisper") whisperName(ctx) else gemmaName(ctx) }}") }
-                        .onFailure { AppLog.e(ctx, "Models", "Import $label failed", it) }
-                    withContext(Dispatchers.Main) { importing = null; done() }
-                }
+        var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
+        val pickTest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u: Uri? ->
+            if (u != null) scope.launch(Dispatchers.IO) {
+                val (name, size) = runCatching {
+                    ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+                        if (it.moveToFirst()) (it.getString(0) ?: "audio") to (if (it.isNull(1)) null else it.getLong(1)) else null }
+                }.getOrNull() ?: ((u.lastPathSegment?.substringAfterLast('/') ?: "audio") to null)
+                val dur = com.localvoice.audio.AudioDecoder.durationMs(ctx, u)
+                withContext(Dispatchers.Main) { pendingImport = PendingImport(u, name, dur, size) }
             }
         }
-        val pickWhisper = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),
-            importer(ModelStore.whisperFile(ctx), "Whisper") { whisperOk = ModelStore.hasWhisper(ctx) })
-        val pickGemma = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(),
-            importer(ModelStore.gemmaFile(ctx), "Gemma") { gemmaOk = ModelStore.hasGemma(ctx) })
-        val pickTest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u: Uri? ->
-            if (u != null) {
-                val name = u.lastPathSegment?.substringAfterLast('/') ?: "file"
-                scope.launch(Dispatchers.Default) { runCatching { FileTranscriber.run(ctx, u, name, gemmaOk) } }
-            }
+        pendingImport?.let { p ->
+            AlertDialog(
+                onDismissRequest = { pendingImport = null },
+                icon = { Icon(painterResource(R.drawable.ic_audio_file), contentDescription = null) },
+                title = { Text("Import audio file?") },
+                text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(p.name) }
+                        append(if (p.durationMs != null) " is ${humanDuration(p.durationMs)} long." else " — length unknown.")
+                        append(" Would you like to continue?")
+                    })
+                    p.sizeBytes?.let { Text("Size: ${"%.1f".format(it / 1_048_576.0)} MB", style = MaterialTheme.typography.bodySmall) }
+                    Text(if (gemmaOk) "It will be transcribed with Whisper, then summarized with Gemma." else
+                        "It will be transcribed with Whisper (no Gemma model imported, so no summary).",
+                        style = MaterialTheme.typography.bodySmall)
+                } },
+                confirmButton = { Button(onClick = {
+                    pendingImport = null
+                    Jobs.scope.launch { runCatching { FileTranscriber.run(ctx, p.uri, p.name, gemmaOk) } }
+                }) { Text("Continue") } },
+                dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancel") } },
+            )
         }
 
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
-                if (showModels) {
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Models", style = MaterialTheme.typography.titleSmall)
-                        Text("Whisper: ${ModelStore.whisperName(ctx)}", style = MaterialTheme.typography.bodySmall)
-                        Text("Gemma: ${ModelStore.gemmaName(ctx)}", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { pickWhisper.launch(arrayOf("*/*")) }) { Text(if (whisperOk) "Replace Whisper" else "Import Whisper") }
-                            OutlinedButton(onClick = { pickGemma.launch(arrayOf("*/*")) }) { Text(if (gemmaOk) "Replace Gemma" else "Import Gemma") }
-                        }
-                        importing?.let { Text("Importing $it…", style = MaterialTheme.typography.bodySmall); LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        if (whisperOk && gemmaOk) TextButton(onClick = { showModels = false }) { Text("Done") }
-                    } }
-                } else TextButton(onClick = { showModels = true }) { Text("Models ✓  (change)") }
-            }
+            item { ModelsPanel(status) }
             item { RecordCard(status.rec, now, whisperOk,
                 onStart = { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)) },
-                onStop = { stopDialog = true }) }
+                onStop = {
+                    // Stop capturing immediately; naming happens afterwards so no extra audio is recorded.
+                    val r = status.rec
+                    RecordingService.stop(ctx)
+                    if (r != null) nameAfterStop = r.clipId to r.name
+                }) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(enabled = whisperOk, onClick = { pickTest.launch(arrayOf("audio/*", "video/*")) }) { Text("Test with audio file") }
+                    OutlinedButton(enabled = whisperOk, onClick = { pickTest.launch(arrayOf("audio/*", "video/*")) }) {
+                        Icon(painterResource(R.drawable.ic_audio_file), contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp)); Text("Import audio file") }
                     if (prog.stages.isNotEmpty() && !prog.visible) TextButton(onClick = { Progress.show() }) { Text("Show progress") }
                 }
             }
             item { Text("Recordings", style = MaterialTheme.typography.titleMedium) }
             if (clips.isEmpty()) item { Text("No recordings yet.", style = MaterialTheme.typography.bodySmall) }
-            items(clips, key = { it.id }) { c -> ClipCard(c, dao, status.rec) }
+            items(clips, key = { it.id }) { c -> ClipCard(c, dao, status.rec, prog) }
         }
 
-        if (stopDialog) {
-            val rec = status.rec
-            var name by remember { mutableStateOf(rec?.name ?: "") }
+        nameAfterStop?.let { (clipId, defaultName) ->
+            var name by remember(clipId) { mutableStateOf(defaultName) }
             AlertDialog(
-                onDismissRequest = { stopDialog = false },
-                title = { Text("Stop recording?") },
+                onDismissRequest = { nameAfterStop = null },
+                title = { Text("Recording stopped") },
                 text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("The last chunk is transcribed, then Gemma writes the summary.", style = MaterialTheme.typography.bodySmall)
+                    Text("Name this recording. The last chunk and the Gemma summary are processed in the background.",
+                        style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Recording name") })
                 } },
-                confirmButton = { Button(onClick = { stopDialog = false; RecordingService.stop(ctx, name) }) { Text("Stop & save") } },
-                dismissButton = { TextButton(onClick = { stopDialog = false }) { Text("Keep recording") } },
+                confirmButton = { Button(onClick = {
+                    nameAfterStop = null
+                    val n = name.trim().ifEmpty { defaultName }
+                    if (n != defaultName) {
+                        AppStatus.rec { r -> if (r?.clipId == clipId) r.copy(name = n) else r }
+                        scope.launch(Dispatchers.IO) { dao.rename(clipId, n); AppLog.i(ctx, "Recordings", "Renamed $defaultName → $n") }
+                    }
+                }) { Text("Save name") } },
+                dismissButton = { TextButton(onClick = { nameAfterStop = null }) { Text("Keep $defaultName") } },
             )
         }
     }
@@ -265,12 +314,27 @@ class MainActivity : ComponentActivity() {
                 }
                 if (rec.stage == RecStage.RECORDING) LevelMeter(rec.level, Modifier.fillMaxWidth())
                 PhaseStepper(rec)
-                Text("Chunks: ${rec.chunksDone}/${rec.chunksSent} transcribed", style = MaterialTheme.typography.labelSmall)
+                val pausedSet by Processing.paused.collectAsState()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Chunks: ${rec.chunksDone}/${rec.chunksSent} transcribed", style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f))
+                    if (rec.stage in setOf(RecStage.RECORDING, RecStage.FINALIZING, RecStage.SUMMARIZING))
+                        PauseToggle(rec.clipId, rec.clipId in pausedSet)
+                }
                 if (rec.stage == RecStage.RECORDING)
                     Button(onClick = onStop, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = RecRed)) {
                         Text("■  Stop") }
             }
         }
+    }
+
+    /** Toggles Whisper/Gemma processing for one recording; audio recording itself keeps going. */
+    @Composable
+    private fun PauseToggle(clipId: Long, paused: Boolean) {
+        if (paused) Button(onClick = { Processing.toggle(clipId) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            Text("▶  Resume processing") }
+        else OutlinedButton(onClick = { Processing.toggle(clipId) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            Text("⏸  Stop processing") }
     }
 
     private enum class Ph { PENDING, ACTIVE, DONE, ERROR }
@@ -316,17 +380,26 @@ class MainActivity : ComponentActivity() {
     // ---------------------------------------------------------------- Clip card
 
     @Composable
-    private fun ClipCard(c: Clip, dao: VoiceDao, live: Rec?) {
+    private fun ClipCard(c: Clip, dao: VoiceDao, live: Rec?, prog: ProgressUi) {
         var open by rememberSaveable(c.id) { mutableStateOf(false) }
         var showTranscript by rememberSaveable(c.id) { mutableStateOf(false) }
+        var showRun by rememberSaveable(c.id) { mutableStateOf(false) }
         var rename by remember { mutableStateOf(false) }
         var confirmDelete by remember { mutableStateOf(false) }
         val count by dao.segmentCount(c.id).collectAsState(0)
         val scope = rememberCoroutineScope()
         val fmt = remember { SimpleDateFormat("EEE d MMM HH:mm", Locale.getDefault()) }
         val tfmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-        val isLive = live?.clipId == c.id && live.stage != RecStage.DONE
+        val importing = prog.running && prog.clipId == c.id
+        val isLive = (live?.clipId == c.id && live.stage != RecStage.DONE) || importing
+        val pausedSet by Processing.paused.collectAsState()
+        val paused = c.id in pausedSet
+        val processing = importing || (live?.clipId == c.id && live.stage in setOf(RecStage.RECORDING, RecStage.FINALIZING, RecStage.SUMMARIZING))
         val state = when {
+            paused && processing -> "⏸ processing paused"
+            importing -> prog.stages.getOrNull(prog.currentIndex)?.let { st ->
+                "importing · ${st.label.substringAfter(". ").substringBefore(" (")}" +
+                    (st.fraction?.let { " ${(it * 100).toInt()}%" } ?: "") } ?: "importing…"
             isLive -> when (live!!.stage) {
                 RecStage.RECORDING -> "● recording"; RecStage.FINALIZING -> "transcribing…"
                 RecStage.SUMMARIZING -> "summarizing…"; RecStage.FAILED -> "failed"; else -> "" }
@@ -350,22 +423,25 @@ class MainActivity : ComponentActivity() {
             Text("${fmt.format(Date(c.startMs))} · ${Transcriber.mmss(dur)} · $count lines" +
                     if (!open && c.summary != null && c.summary != "(no speech)") " · summary ready" else "",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (processing) PauseToggle(c.id, paused)
             if (open) Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HorizontalDivider()
                 when (val sum = c.summary) {
                     null -> Text("No summary yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> MarkdownText(sum)
                 }
-                Row {
-                    TextButton(onClick = { showTranscript = !showTranscript }) { Text(if (showTranscript) "Hide transcript" else "Show transcript") }
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow {
+                    TextButton(onClick = { showTranscript = !showTranscript }) { Text(if (showTranscript) "Hide transcript" else "Transcript") }
+                    TextButton(onClick = { showRun = !showRun }) { Text(if (showRun) "Hide run details" else "Run details") }
                     TextButton(onClick = { rename = true }) { Text("Rename") }
-                    Spacer(Modifier.weight(1f))
                     TextButton(enabled = !isLive, onClick = { confirmDelete = true },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
                 }
+                if (showRun) RunDetails(remember(c.stats) { RunStats.parse(c.stats) })
                 if (showTranscript) {
                     val segs by dao.segmentsFlow(c.id).collectAsState(emptyList())
-                    Text(if (segs.isEmpty()) "No transcript yet." else segs.joinToString("\n") { "[${tfmt.format(Date(it.absStartMs))}] ${it.text}" },
+                    Text(if (segs.isEmpty()) "No transcript yet." else segs.joinToString("\n") { "[${ClipNames.stamp(c, it.absStartMs, tfmt)}] ${it.text}" },
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -430,14 +506,28 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AboutDialog(s: StatusState, onClose: () -> Unit) = AlertDialog(
-        onDismissRequest = onClose, title = { Text("Local Voice v${BuildConfig.VERSION_NAME}") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Build ${BuildConfig.VERSION_CODE} · ${BuildConfig.BUILD_TYPE}")
-            Text("Whisper: ${s.whisperModel}"); Text("Gemma: ${s.gemmaModel}")
-            Text("All processing on-device. The app has no INTERNET permission.", style = MaterialTheme.typography.bodySmall)
-        } },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } })
+    private fun AboutScreen(pad: PaddingValues, s: StatusState) {
+        val changelog = remember { runCatching { assets.open("CHANGELOG.md").bufferedReader().readText() }
+            .getOrDefault("Changelog not available.") }
+        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Local Voice v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
+                    Text("Build ${BuildConfig.VERSION_CODE} · ${BuildConfig.BUILD_TYPE}", style = MaterialTheme.typography.bodySmall)
+                    Text("In use — Whisper: ${s.whisperModel} · Gemma: ${s.gemmaModel}", style = MaterialTheme.typography.bodySmall)
+                    Text("All processing on-device. The app has no INTERNET permission; model links open in your browser.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } }
+            }
+            item {
+                Text("Models and recommended downloads are in the Models card on the Home screen.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            item { Text("Changelog", style = MaterialTheme.typography.titleMedium) }
+            item { Card(Modifier.fillMaxWidth()) { MarkdownText(changelog.substringAfter("\n## ", changelog).let { "## $it" },
+                Modifier.padding(14.dp)) } }
+        }
+    }
 
     @Composable
     fun ProgressDialog(ui: ProgressUi) {

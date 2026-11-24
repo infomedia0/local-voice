@@ -80,35 +80,49 @@ class RecordingService : Service() {
         prefs().edit().putBoolean("want", false).apply()
 
         // Finalize: never lose the session, even if something above failed.
-        val finalName = stopName?.trim()?.takeIf { it.isNotEmpty() } ?: name
+        // A name passed with Stop (if any) applies now; the UI may also rename later while we finish.
+        stopName?.trim()?.takeIf { it.isNotEmpty() }?.let { n -> AppStatus.rec { it?.copy(name = n) }; if (clipId != 0L) runCatching { dao.rename(clipId, n) } }
+        fun curName() = AppStatus.state.value.rec?.takeIf { it.clipId == clipId }?.name ?: name
         var stage = RecStage.DONE
         try {
-            if (clipId != 0L) { dao.closeClip(clipId, end); dao.rename(clipId, finalName) }
-            AppStatus.rec { it?.copy(name = finalName, endMs = end, stage = RecStage.FINALIZING) }
-            notify("Finishing transcription of $finalName…", null)
+            if (clipId != 0L) dao.closeClip(clipId, end)
+            AppStatus.rec { it?.copy(endMs = end, stage = RecStage.FINALIZING) }
+            notify("Finishing transcription of ${curName()}…", null)
             transcriber?.finish()
             val segs = if (clipId != 0L) dao.segments(clipId) else emptyList()
-            AppLog.i(this, TAG, "Session $finalName: ${Transcriber.mmss(end - start)} recorded, ${segs.size} lines transcribed")
+            AppLog.i(this, TAG, "Session ${curName()}: ${Transcriber.mmss(end - start)} recorded, ${segs.size} lines transcribed")
+            var stats = (transcriber?.stats() ?: RunStats()).copy(audioMs = end - start)
             when {
                 clipId == 0L -> Unit
-                segs.isEmpty() -> dao.setSummary(clipId, "(no speech)")
-                !ModelStore.hasGemma(this) -> AppLog.i(this, TAG, "Gemma not imported; summary skipped")
+                segs.isEmpty() -> { dao.setSummary(clipId, "(no speech)"); stats = stats.copy(summaryStatus = "skipped: no speech") }
+                !ModelStore.hasGemma(this) -> {
+                    AppLog.i(this, TAG, "Gemma not imported; summary skipped")
+                    stats = stats.copy(summaryStatus = "skipped: Gemma not imported")
+                }
                 else -> {
                     AppStatus.rec { it?.copy(stage = RecStage.SUMMARIZING, summaryProgress = null) }
-                    notify("Summarizing $finalName…", null)
+                    notify("Summarizing ${curName()}…", null)
                     val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
                     val text = segs.joinToString("\n") { "[${fmt.format(Date(it.absStartMs))}] ${it.text}" }
-                    val summary = GemmaSummarizer.session(this) { g ->
-                        g.summarize(text, SummaryPrompts.CLIP, finalName) { f, _ -> AppStatus.rec { r -> r?.copy(summaryProgress = f) } }
+                    var run = GemmaRun()
+                    val summary = try {
+                        GemmaSummarizer.session(this) { g ->
+                            try { g.summarize(text, SummaryPrompts.CLIP, curName(), pauseKey = clipId) { f, _ -> AppStatus.rec { r -> r?.copy(summaryProgress = f) } } }
+                            finally { run = g.lastRun }
+                        }
+                    } catch (t: Throwable) {
+                        dao.setStats(clipId, stats.withGemma(run, ModelStore.gemmaName(this), "failed: ${t.message}").toJson()); throw t
                     }
+                    stats = stats.withGemma(run, ModelStore.gemmaName(this), "done")
                     dao.setSummary(clipId, summary)
-                    AppLog.i(this, TAG, "Summary saved for $finalName (${summary.length} chars)")
+                    AppLog.i(this, TAG, "Summary saved for ${curName()} (${summary.length} chars)")
                 }
             }
+            if (clipId != 0L) dao.setStats(clipId, stats.toJson())
             AppStatus.rec { it?.copy(stage = RecStage.DONE, summaryProgress = 1f) }
         } catch (t: Throwable) {
             stage = RecStage.FAILED
-            AppLog.e(this, TAG, "Finalizing $finalName failed", t)
+            AppLog.e(this, TAG, "Finalizing ${curName()} failed", t)
             AppStatus.rec { it?.copy(stage = RecStage.FAILED, message = t.message ?: t.javaClass.simpleName) }
         } finally {
             running = false
@@ -127,8 +141,11 @@ class RecordingService : Service() {
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
         val wav = WavWriter(file)
         val block = ShortArray(rate / 10)
-        val chunkSamples = rate * 30
-        var chunk = FloatArray(chunkSamples); var n = 0; var offset = 0L; var index = 0; var blocks = 0
+        var index = 0; var blocks = 0
+        val fblock = FloatArray(block.size)
+        val chunker = Chunker { pcm, startSample, overlap ->
+            tr.submit(Chunk(clipId, start, startSample * 1000 / rate, pcm, ++index, overlap * 1000L / rate))
+        }
         rec.startRecording()
         try {
             while (!stopRequested) {
@@ -136,22 +153,15 @@ class RecordingService : Service() {
                 if (r <= 0) { if (r < 0) AppLog.e(this, TAG, "AudioRecord.read error $r"); Thread.sleep(20); continue }
                 wav.write(block, r)
                 var sq = 0.0
-                for (i in 0 until r) {
-                    val f = block[i] / 32768f
-                    sq += f * f
-                    chunk[n++] = f
-                    if (n == chunkSamples) {
-                        tr.submit(Chunk(clipId, start, offset, chunk, ++index))
-                        offset += 30_000; chunk = FloatArray(chunkSamples); n = 0
-                    }
-                }
+                for (i in 0 until r) { val f = block[i] / 32768f; sq += f * f; fblock[i] = f }
+                chunker.push(fblock, r)
                 if (++blocks % 2 == 0) {
                     val db = 20 * log10(sqrt(sq / r).coerceAtLeast(1e-6))
                     val lvl = ((db + 60) / 60).toFloat().coerceIn(0f, 1f)
-                    AppStatus.rec { it?.copy(level = lvl, nextChunkFrac = n.toFloat() / chunkSamples) }
+                    AppStatus.rec { it?.copy(level = lvl, nextChunkFrac = chunker.fill()) }
                 }
             }
-            if (n > rate / 2) tr.submit(Chunk(clipId, start, offset, chunk.copyOf(n), ++index)) // last partial chunk
+            chunker.flush() // last partial chunk
         } finally {
             runCatching { rec.stop() }; rec.release(); wav.close()
         }

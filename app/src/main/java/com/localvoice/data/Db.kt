@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
     val summary: String? = null,
     /** Display name, default DDMMYY-HH:MM:SS of the start time; user can rename. */
     @ColumnInfo(defaultValue = "") val name: String = "",
+    /** [RunStats] JSON: timings, models and speeds for this recording's processing. */
+    val stats: String? = null,
 )
 
 @Entity(indices = [Index("clipId")]) data class Segment(
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.Flow
     @Query("UPDATE Clip SET endMs=:end WHERE id=:id") suspend fun closeClip(id: Long, end: Long)
     @Query("UPDATE Clip SET summary=:s WHERE id=:id") suspend fun setSummary(id: Long, s: String)
     @Query("UPDATE Clip SET name=:name WHERE id=:id") suspend fun rename(id: Long, name: String)
+    @Query("UPDATE Clip SET stats=:json WHERE id=:id") suspend fun setStats(id: Long, json: String)
     @Query("DELETE FROM Segment WHERE clipId=:id") suspend fun deleteSegments(id: Long)
     @Query("DELETE FROM Clip WHERE id=:id") suspend fun deleteClip(id: Long)
     @Query("SELECT * FROM Clip ORDER BY startMs DESC") fun clips(): Flow<List<Clip>>
@@ -49,7 +52,7 @@ import kotlinx.coroutines.flow.Flow
     @Query("DELETE FROM Clip WHERE startMs < :before") suspend fun deleteOldClips(before: Long)
 }
 
-@Database(entities = [Clip::class, Segment::class, DaySummary::class], version = 2, exportSchema = false)
+@Database(entities = [Clip::class, Segment::class, DaySummary::class], version = 3, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): VoiceDao
     companion object {
@@ -58,10 +61,13 @@ abstract class AppDb : RoomDatabase() {
                 db.execSQL("ALTER TABLE Clip ADD COLUMN name TEXT NOT NULL DEFAULT ''")
             }
         }
+        private val M2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) { db.execSQL("ALTER TABLE Clip ADD COLUMN stats TEXT") }
+        }
         @Volatile private var inst: AppDb? = null
         fun get(c: Context): AppDb = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "voice.db")
-                .addMigrations(M1_2).build().also { inst = it }
+                .addMigrations(M1_2, M2_3).build().also { inst = it }
         }
     }
 }

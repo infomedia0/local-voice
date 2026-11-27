@@ -3,6 +3,11 @@
 Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`; from 1.3.1 code = major*10000 + minor*100 + patch).
 APKs are named `LocalVoice-v<version>-<buildType>.apk`.
 
+## 1.3.4
+- Fixed: list items whose text continued on the next line were split, with the rest shown as a separate
+  paragraph (seen in the About changelog and long summary bullets). Continuation lines now join their item.
+- README: screenshots table, MIT license and build instructions for the open-source release.
+
 ## 1.3.3
 - Copy to clipboard: a small copy button beside each recording's summary and transcript, and beside daily-summary
   reports, with a "Copied to clipboard" toast. Summaries copy as Markdown; transcripts copy with [HH:MM:SS] times.

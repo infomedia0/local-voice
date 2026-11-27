@@ -1,6 +1,6 @@
 // Single source of truth for the app version. Bump here for every release.
-val appVersionName = "1.3.3"
-val appVersionCode = 10303 // major*10000 + minor*100 + patch (always increases: 1.3 was 103)
+val appVersionName = "1.3.4"
+val appVersionCode = 10304 // major*10000 + minor*100 + patch (always increases: 1.3 was 103)
 
 plugins {
     id("com.android.application")

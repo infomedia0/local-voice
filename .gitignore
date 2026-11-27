@@ -10,3 +10,8 @@ local.properties
 .kotlin/
 build.log
 *.apk
+
+# Local notes / editor
+*.log
+*.hprof
+captures/

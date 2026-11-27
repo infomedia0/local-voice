@@ -9,6 +9,21 @@ so audio, transcripts and summaries never leave the device.
 Built and tuned for the Nothing Phone 3 (Snapdragon 8s Gen 4, 16 GB RAM), meant to run all day on a power bank.
 Any arm64 Android 10+ phone with enough RAM for the chosen Gemma model should work.
 
+## Screenshots
+
+| Name | Description | Screenshot |
+|---|---|:---:|
+| **Home** | Models card with import status, Start recording, Import audio file, the recordings list with a daily-summary report, and the collapsible status bar with CPU, memory and thermals. | <img src="docs/screenshots/home.png" width="220" alt="Home screen"> |
+| **Light theme** | The same Home screen in the light theme; switch from the ⋮ menu. | <img src="docs/screenshots/home-light.png" width="220" alt="Home screen in light theme"> |
+| **Menu** | Daily summary, battery-optimization shortcuts, Models, theme toggle, Log, About and Exit app. | <img src="docs/screenshots/menu.png" width="220" alt="Overflow menu"> |
+| **Live recording** | A session in progress: timer, phase stepper, progress to the next 30-second chunk, and live Whisper stats (4 s to transcribe 30 s of audio). | <img src="docs/screenshots/recording.png" width="220" alt="Live recording"> |
+| **Summarizing** | After Stop, the last chunk is transcribed and Gemma writes the summary; processing can be paused, resumed or cancelled. | <img src="docs/screenshots/summarizing.png" width="220" alt="Summarizing after Stop"> |
+| **Summary** | An expanded recording card with Gemma's Markdown summary and a copy-to-clipboard button. | <img src="docs/screenshots/summary.png" width="220" alt="Recording summary"> |
+| **Run details** | Per-recording metrics: source file, Whisper model and speed (7.5× real time), Gemma backend, tokens per second and total processing time. | <img src="docs/screenshots/run-details.png" width="220" alt="Run details"> |
+| **Transcript** | The timestamped transcript, with its own copy button. | <img src="docs/screenshots/transcript.png" width="220" alt="Transcript"> |
+| **Models** | Device specs and recommended Whisper and Gemma downloads for your phone, with links to their pages. | <img src="docs/screenshots/models.png" width="220" alt="Models screen"> |
+| **About** | Version, build, models in use, and the full changelog. | <img src="docs/screenshots/about.png" width="220" alt="About screen"> |
+
 ## Features
 
 - **Live sessions** — Start → Stop, one WAV per session named `DDMMYY-HH:MM:SS`, rename on Stop.

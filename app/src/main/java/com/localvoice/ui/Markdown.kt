@@ -73,7 +73,8 @@ private fun parseBlocks(md: String): List<Block> {
             bullet.matches(line) -> bullet.find(line)!!.let {
                 out += Block.Item(indent(it.groupValues[1]), "•", it.groupValues[2]) }
             line.startsWith(">") -> out += Block.Quote(line.trimStart('>', ' '))
-            // Join wrapped paragraph lines.
+            // Join wrapped lines: a list item's continuation (indented or not, no blank line between) and paragraphs.
+            out.lastOrNull() is Block.Item -> (out.last() as Block.Item).let { out[out.lastIndex] = it.copy(text = it.text + " " + line.trim()) }
             out.lastOrNull() is Block.Para -> out[out.lastIndex] = Block.Para((out.last() as Block.Para).text + " " + line.trim())
             else -> out += Block.Para(line.trim())
         }

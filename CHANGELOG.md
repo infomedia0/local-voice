@@ -3,6 +3,10 @@
 Version lives in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`; from 1.3.1 code = major*10000 + minor*100 + patch).
 APKs are named `LocalVoice-v<version>-<buildType>.apk`.
 
+## 1.3.3
+- Copy to clipboard: a small copy button beside each recording's summary and transcript, and beside daily-summary
+  reports, with a "Copied to clipboard" toast. Summaries copy as Markdown; transcripts copy with [HH:MM:SS] times.
+
 ## 1.3.2
 - ⋮ → Exit app (with confirmation): stops recording cleanly (audio so far is saved), stops background work and the
   watchdog, unloads the Whisper/Gemma models and ends the app process; unfinished summaries run the next time the app opens.

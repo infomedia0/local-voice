@@ -513,6 +513,7 @@ class MainActivity : ComponentActivity() {
             if (processing) PauseToggle(c.id, paused)
             if (open) Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HorizontalDivider()
+                CopyHeader("Summary", c.summary?.takeIf { it != "(no speech)" }, "${ClipNames.nameOf(c)} summary")
                 when (val sum = c.summary) {
                     null -> Text("No summary yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> MarkdownText(sum)
@@ -528,8 +529,10 @@ class MainActivity : ComponentActivity() {
                 if (showRun) RunDetails(remember(c.stats) { RunStats.parse(c.stats) })
                 if (showTranscript) {
                     val segs by dao.segmentsFlow(c.id).collectAsState(emptyList())
-                    Text(if (segs.isEmpty()) "No transcript yet." else segs.joinToString("\n") { "[${ClipNames.stamp(c, it.absStartMs, tfmt)}] ${it.text}" },
-                        style = MaterialTheme.typography.bodySmall)
+                    val transcript = segs.joinToString("\n") { "[${ClipNames.stamp(c, it.absStartMs, tfmt)}] ${it.text}" }
+                    HorizontalDivider()
+                    CopyHeader("Transcript", transcript, "${ClipNames.nameOf(c)} transcript")
+                    Text(if (segs.isEmpty()) "No transcript yet." else transcript, style = MaterialTheme.typography.bodySmall)
                 }
             }
           }

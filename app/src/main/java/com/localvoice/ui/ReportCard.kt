@@ -49,6 +49,7 @@ fun ReportCard(d: DaySummary, dao: VoiceDao, initiallyOpen: Boolean = false) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 30.dp))
             if (open) Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HorizontalDivider()
+                CopyHeader("Summary", d.text, "${d.day} summary")
                 MarkdownText(d.text)
                 TextButton(onClick = { confirmDelete = true },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
